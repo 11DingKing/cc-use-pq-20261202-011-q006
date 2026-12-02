@@ -55,7 +55,8 @@ def replay(row, parts, attempts):
                 if facts["reason"] not in {"grant_time", "job_deadline"} or now < row["deadline"]:
                     return "expiration"
             elif target == "stopped":
-                if facts["reason"] not in {"grant_closed", "peer_closed", "bench_closed", "window_closed", "partner_canceled"}:
+                if facts["reason"] not in {"grant_closed", "peer_closed", "bench_closed", "window_closed",
+                                           "partner_canceled", "rereview_required"}:
                     return "stop_reason"
                 expected_actor = row["peer"] if facts["reason"] == "partner_canceled" else "scheduler"
                 if item["actor"] != expected_actor:
@@ -86,7 +87,8 @@ def jobs(db, events):
     holding, totals = {}, {}
     for row in db.execute(
         """SELECT j.*,t.issued,t.until,t.peer AS ticket_peer,t.grant_code AS ticket_grant,
-                  r.quota,r.limits,r.operation AS grant_operation,s.bench AS grant_bench,b.parallel,b.adapter
+                  r.quota,r.limits,r.operation AS grant_operation,r.spec_code AS grant_spec_code,
+                  r.spec_revision AS grant_spec_revision,s.bench AS grant_bench,b.parallel,b.adapter
            FROM jobs j JOIN tickets t ON j.ticket=t.nonce JOIN requests r ON r.code=j.grant_code
            JOIN slots s ON s.code=r.slot JOIN benches b ON b.code=j.bench ORDER BY j.number"""
     ):
@@ -94,11 +96,20 @@ def jobs(db, events):
         parts = events.get(label, {})
         reserved = exactly(parts, "job-reserved", row["peer"])
         arguments = json_value(row["args"])
+        spec_fact = ({"code": row["spec_code"], "revision": row["spec_revision"]}
+                     if row["spec_code"] is not None else None)
         if not reserved or reserved["at"] != row["submitted"] or reserved["facts"] != {
             "grant": key, "ticket": row["ticket"], "args_hash": row["args_hash"],
-            "deadline": row["deadline"], "call": row["call"],
+            "deadline": row["deadline"], "call": row["call"], "spec": spec_fact,
         }:
             yield issue("job", label, "reservation")
+        if (row["spec_code"], row["spec_revision"]) != (row["grant_spec_code"], row["grant_spec_revision"]):
+            yield issue("job", label, "spec_pin")
+        if row["meaning"] is not None:
+            meaning = json_value(row["meaning"])
+            if (meaning.get("code"), meaning.get("revision"), meaning.get("canonical_seconds")) != (
+                    row["spec_code"], row["spec_revision"], arguments.get("seconds")):
+                yield issue("job", label, "meaning")
         if (row["grant_code"], row["peer"], row["bench"], row["operation"]) != (
             row["ticket_grant"], row["ticket_peer"], row["grant_bench"], row["grant_operation"],
         ) or not row["issued"] <= row["submitted"] < row["deadline"] <= row["until"]:

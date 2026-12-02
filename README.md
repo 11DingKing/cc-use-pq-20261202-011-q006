@@ -20,10 +20,12 @@ python3 -m compileall -q jointgate tests
 - `fingerprint` 计算叶证书 DER 的 SHA-256。管理员用 `local add-org`、`local add-peer` 和 `local add-bench` 分别登记单位、客户端和合成联调台。资源复核角色为 `steward`，安全复核角色为 `safety`，合作方角色为 `partner`。一份申请的安全角色来自资源机构和申请机构以外的独立机构。
 - `serve` 使用本机账本和 TLS 配置提供网络服务。客户端用 `call` 指定操作、请求关联号和办理正文文件，可用 `--output` 写出私有结果。常用次序为资源方 `open-window`，合作方 `request-grant`，两方分别 `review-grant`，合作方 `issue-ticket` 和 `reserve-job`。改动请求使用已有的同一关联号和同一正文安全重试。
 - 合作方可以看 `windows`、`grants`、`grant-state`、`job-state` 和 `job-list`。工作由本机 `work` 执行。已经产生的结果通过 `job-result` 在原许可中领取。现有合成操作包括读样本、比较批次、估算工序和核对容量。
+- 参数规范按版本登记：资源复核员用 `register-spec`（本机 `local register-spec` 同形）为 `check-capacity` 的时长参数登记并启用新版，正文给出规范族 `spec`、`unit`（`seconds`/`minutes`/`hours`）、可选 `aliases`、未明确指定时长许可时的收紧缺省 `default_limit_seconds` 和工单省略时长时的 `default_duration_seconds`。账本内置 `capacity-duration` 第 1 版，保持“秒、未收窄即沿用开放窗上限”的旧含义；每次登记生成不可变的下一版本并把该族 `current` 切到新版。合作方用 `specs`（别名 `param-specs`/`spec-list`/`spec-state`）复核各版本的单位换算与缺省口径；`request-grant` 可用 `spec` 指定规范族、`spec_revision` 钉住具体版本，不传时落在该族当前启用版本。申请一旦提交，规范版本和换算后的规范 limits 就钉在申请上：旧批准、旧凭据、排队工单和工作器已持有的旧输入永远按原版本解释，领取失败后的重领与结果提交得到同一计算；新版只覆盖明确或按当时默认选中它的授权。`grant-state`、`job-state`、`job-list`、`job-result`、`trace-job` 和 `job-receipt` 都带 `spec` 绑定，工单还记录 `meaning`（线上写法、数值、因子和规范秒），回执签章固定它原来采用的规范含义。
+- 值班复核方认为某旧授权不能继续按旧口径办理时，用 `rereview-grant`（别名 `re-review-grant`/`recheck-grant`/`hold-grant`，本机 `local rereview-grant` 同形）对该申请登记重新复核要求。标记后 `grant-state` 的 `block` 为 `rereview_required`：凭据校验和 `reserve-job` 新占位被拒，调度回收把在办与排队工作置为 `stopped/rereview_required`，旧代次的 `complete` 在途提交被 `claim_stale` 拦截；合作方须按新版规范重新申请授权。标记幂等，资源机构外的复核角色无权标记。
 - 办理重试按合作方和操作编号归并。一个项目受理后消耗一份操作额度，取消和工作失败不会恢复额度。排队与正在执行的项目共同占用联调台的并行位置，终态释放位置。短时凭据最长 90 秒，已有工作时限不会因重新领证而延长。工作器持交接围栏至多 15 秒，失联后可在工作许可未到期时重新排队，最多领取三次。
 - `local console` 可看活跃位置和预计回收情况，`local trace-job` 可追操作以及各执行代次。恢复耗尽进入安全席的 `alerts` 待办。办理回执用 `job-receipt`，不包含输入正文和结果内容。管理员可核查事件、回执和签章截点。SQLite 备份用 `freeze`，验证用 `verify-copy`，原清单丢失且复制件仍完整时可用 `attest-copy` 重新核查出具。各命令用 `--help` 查参数。
 
-开放窗的正文包括 `window`、`bench`、`starts`、`ends`、`operations`、`quota`，可在 `limits` 中按操作约定最大值与允许项。申请正文包括 `grant`、`window`、`operation`、`starts`、`ends`、`quota`、`purpose`，可再用 `limits` 收窄。时间统一用 Unix 秒，起点包含，截止不包含。双向 TLS 中的证书是办理身份。业务正文不能指定代替证书的身份。
+开放窗的正文包括 `window`、`bench`、`starts`、`ends`、`operations`、`quota`，可在 `limits` 中按操作约定最大值与允许项。申请正文包括 `grant`、`window`、`operation`、`starts`、`ends`、`quota`、`purpose`，可再用 `limits` 收窄，也可用 `spec` 与 `spec_revision` 指定参数规范版本及其单位写法。时间统一用 Unix 秒，起点包含，截止不包含；参数规范把分钟/小时等线上时长换算为规范秒后再进入许可与计算。双向 TLS 中的证书是办理身份。业务正文不能指定代替证书的身份。
 
 ## 数据与信任边界
 

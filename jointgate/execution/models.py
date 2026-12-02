@@ -107,7 +107,8 @@ def estimate_cycle(args):
 def check_capacity(args):
     setup, per_item, batch_size = CELLS[args["cell"]]
     available = max(0, (args["seconds"] - setup) // per_item) * batch_size
-    return {"cell": args["cell"], "can_finish": available >= args["units"], "units_available": available,
+    return {"cell": args["cell"], "window_seconds": args["seconds"],
+            "can_finish": available >= args["units"], "units_available": available,
             "deficit": max(0, args["units"] - available),
             "need_seconds": cycle_step(args["cell"], args["units"])["seconds"]}
 

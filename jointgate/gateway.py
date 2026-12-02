@@ -3,7 +3,7 @@
 import time
 
 from . import ledger, monitor, review
-from .control import approvals, calendar, directory, intake, renewal, tickets
+from .control import approvals, calendar, directory, intake, renewal, specs, tickets
 from .execution import broker, lifecycle, oversight, receipt
 from .network import frames
 from .store import business_time, savepoint
@@ -13,16 +13,25 @@ LOOKUP = {
     "windows": calendar.listing, "grant-state": approvals.view,
     "job-state": broker.status, "job-list": broker.listing, "job-result": broker.result,
     "alerts": oversight.listing, "grants": intake.board, "job-receipt": receipt.issue,
+    "specs": specs.listing, "param-specs": specs.listing,
+    "spec-list": specs.listing, "spec-state": specs.listing,
 }
 MUTATE = {
     "open-window": calendar.open_window, "cancel-window": calendar.cancel,
     "request-grant": approvals.submit, "review-grant": approvals.review, "stop-grant": approvals.stop,
     "issue-ticket": tickets.issue, "reserve-job": broker.admission, "cancel-job": lifecycle.abort,
     "assign-alert": oversight.assign, "resolve-alert": oversight.resolve,
+    "register-spec": specs.register, "publish-spec": specs.register,
+    "add-spec": specs.register, "enable-spec": specs.register,
+    "rereview-grant": approvals.rereview, "re-review-grant": approvals.rereview,
+    "recheck-grant": approvals.rereview, "request-rereview": approvals.rereview,
+    "hold-grant": approvals.rereview,
 }
 ACTIONS = LOOKUP | MUTATE
-LOCAL_READ = frozenset({"events", "statement", "verify-statement", "inspect", "console", "trace-job", "verify-receipt", "clients", "credential-history"})
-LOCAL_ACTIONS = LOCAL_READ | frozenset(directory.ACTIONS) | {"sweep", "claim", "complete", "release-claim", "replace-peer"}
+LOCAL_READ = frozenset({"events", "statement", "verify-statement", "inspect", "console", "trace-job", "verify-receipt", "clients", "credential-history"}) | specs.READ_ACTIONS
+LOCAL_ACTIONS = LOCAL_READ | frozenset(directory.ACTIONS) | specs.REGISTER_ACTIONS | approvals.REREVIEW_ACTIONS | {"sweep", "claim", "complete", "release-claim", "replace-peer"}
+
+REAP_AFTER_ACTIONS = {"cancel-window", "stop-grant"} | approvals.REREVIEW_ACTIONS
 
 
 class Gateway:
@@ -52,7 +61,7 @@ class Gateway:
                    (peer.code, raw["reference"], incoming, json_bytes(result), at))
         self.journal.record(db, at, peer.code, "request-committed", peer.code + "/" + raw["reference"],
                             {"action": action, "incoming": incoming, "result_hash": digest(result)})
-        if action in {"cancel-window", "stop-grant"}:
+        if action in REAP_AFTER_ACTIONS:
             lifecycle.reap(db, at, self.journal)
         return result
 
@@ -96,6 +105,12 @@ class Gateway:
             result = directory.ACTIONS[action](db, at, raw, self.journal)
             lifecycle.reap(db, at, self.journal)
             return result
+        if action in specs.REGISTER_ACTIONS:
+            return specs.register_local(db, at, raw, self.journal)
+        if action in approvals.REREVIEW_ACTIONS:
+            result = approvals.rereview_local(db, at, raw, self.journal)
+            lifecycle.reap(db, at, self.journal)
+            return result
         if action == "replace-peer":
             result = renewal.exchange(db, at, raw, self.journal)
             lifecycle.reap(db, at, self.journal)
@@ -119,6 +134,8 @@ class Gateway:
         if action == "inspect":
             object_value(raw)
             return review.inspect(db, self.journal)
+        if action in specs.READ_ACTIONS:
+            return specs.listing(db, None, 0, raw, self.journal)
         if action == "clients":
             return renewal.directory_page(db, raw)
         if action == "credential-history":

@@ -1,7 +1,7 @@
 """已办操作的限披露签章回执，与原始结果的读取权分开。"""
 
 from ..values import integer, matches, object_value, refuse, seal
-from ..control import approvals, directory
+from ..control import approvals, directory, specs
 from . import lifecycle
 
 PURPOSE = "settled-receipt"
@@ -23,7 +23,9 @@ def body(db, job):
         refuse("integrity", "操作缺少对应的处置链路")
     return {"format": 1, "job": job["number"], "grant": job["grant_code"], "owner": job["peer"],
             "operation": job["operation"], "status": job["state"], "processed": closed["at"],
-            "event": closed["ordinal"], "event_binding": closed["digest"]}
+            "event": closed["ordinal"], "event_binding": closed["digest"],
+            "spec": specs.brief(db, job["spec_code"], job["spec_revision"])
+            if "spec_code" in job.keys() else None}
 
 
 def issue(db, peer, now, raw, journal):
@@ -40,7 +42,7 @@ def issue(db, peer, now, raw, journal):
 def verify(db, raw, journal):
     object_value(raw, ("receipt", "signature"))
     values = object_value(raw["receipt"], ("format", "job", "grant", "owner", "operation", "status", "processed",
-                                             "event", "event_binding"))
+                                             "event", "event_binding", "spec"))
     integer(values["format"], "格式", 1, 1)
     number = integer(values["job"], "办理号", 1)
     if not matches(seal(journal.key, PURPOSE, values), raw["signature"]):

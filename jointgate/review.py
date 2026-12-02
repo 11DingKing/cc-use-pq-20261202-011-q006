@@ -4,7 +4,7 @@ from collections import defaultdict
 import sqlite3
 
 from . import ledger
-from .integrity import authorities, operations
+from .integrity import authorities, operations, specs as spec_audit
 from .values import Refusal
 
 MAX_REPORT = 80
@@ -47,6 +47,7 @@ def complete_review(db, events, journal):
         "operations": operations.jobs(db, events),
         "alerts": operations.alerts(db, events),
         "requests": operations.references(db, events),
+        "specs": spec_audit.checks(db, events),
         "coverage": remaining(db, events),
     }
     for label, stream in checks.items():
@@ -70,6 +71,7 @@ def inspect(db, journal):
             if len(details) == MAX_REPORT:
                 break
     counts = {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-              for table in ("orgs", "peers", "replacements", "benches", "slots", "requests", "tickets", "jobs", "attempts", "alerts")}
+              for table in ("orgs", "peers", "replacements", "benches", "slots", "requests", "tickets",
+                            "param_specs", "jobs", "attempts", "alerts")}
     return {"ok": sqlite_ok and references and history["ok"] and not details,
             "sqlite": sqlite_ok, "references": references, "history": history, "findings": details, "counts": counts}

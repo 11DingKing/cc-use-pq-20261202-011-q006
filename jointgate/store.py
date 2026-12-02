@@ -6,9 +6,9 @@ from pathlib import Path
 import sqlite3
 import stat
 
-from .values import refuse, stamp
+from .values import json_bytes, refuse, stamp
 
-SCHEMA_VERSION = 4601
+SCHEMA_VERSION = 4602
 SCHEMA = (
     """CREATE TABLE meta(name TEXT PRIMARY KEY, value INTEGER NOT NULL);
        INSERT INTO meta VALUES('clock',0);""",
@@ -40,7 +40,9 @@ SCHEMA = (
        slot TEXT NOT NULL REFERENCES slots(code), slot_revision INTEGER NOT NULL,
        operation TEXT NOT NULL, starts INTEGER NOT NULL, ends INTEGER NOT NULL,
        quota INTEGER NOT NULL, purpose TEXT NOT NULL, limits BLOB NOT NULL, submitted INTEGER NOT NULL,
-       state TEXT NOT NULL, decided INTEGER, stopped INTEGER
+       state TEXT NOT NULL, decided INTEGER, stopped INTEGER,
+       spec_code TEXT, spec_revision INTEGER,
+       spec_rereview INTEGER, spec_rereview_by TEXT, spec_rereview_reason TEXT
     );""",
     """CREATE TABLE reviews(
        request TEXT NOT NULL REFERENCES requests(code), kind TEXT NOT NULL,
@@ -52,6 +54,13 @@ SCHEMA = (
        peer TEXT NOT NULL REFERENCES peers(code), fingerprint TEXT NOT NULL,
        issued INTEGER NOT NULL, until INTEGER NOT NULL, payload BLOB NOT NULL, proof TEXT NOT NULL
     );""",
+    """CREATE TABLE param_specs(
+       code TEXT NOT NULL, revision INTEGER NOT NULL, operation TEXT NOT NULL,
+       status TEXT NOT NULL, current INTEGER NOT NULL DEFAULT 0,
+       convention BLOB NOT NULL, actor TEXT NOT NULL, actor_org TEXT,
+       registered INTEGER NOT NULL, retired INTEGER, note TEXT,
+       PRIMARY KEY(code,revision)
+    );""",
     """CREATE TABLE jobs(
        number INTEGER PRIMARY KEY, peer TEXT NOT NULL REFERENCES peers(code), call TEXT NOT NULL,
        grant_code TEXT NOT NULL REFERENCES requests(code), ticket TEXT NOT NULL REFERENCES tickets(nonce),
@@ -59,7 +68,9 @@ SCHEMA = (
        args BLOB NOT NULL, args_hash TEXT NOT NULL, state TEXT NOT NULL,
        submitted INTEGER NOT NULL, deadline INTEGER NOT NULL, changed INTEGER NOT NULL,
        attempts INTEGER NOT NULL DEFAULT 0, worker TEXT, fence TEXT, claim_until INTEGER,
-       result BLOB, failure TEXT, UNIQUE(peer,call)
+       result BLOB, failure TEXT,
+       spec_code TEXT, spec_revision INTEGER, meaning BLOB,
+       UNIQUE(peer,call)
     );""",
     """CREATE TABLE attempts(
        job INTEGER NOT NULL REFERENCES jobs(number), generation INTEGER NOT NULL, worker TEXT NOT NULL,
@@ -135,6 +146,13 @@ class Database:
                         pending = ""
                 if pending.strip():
                     db.execute(pending)
+            from .control.specs import FAMILY, LEGACY_CONVENTION, OPERATION
+            db.execute(
+                """INSERT OR IGNORE INTO param_specs
+                   (code,revision,operation,status,current,convention,actor,actor_org,registered)
+                   VALUES(?,?,?, 'enabled',1,?,'system',NULL,0)""",
+                (FAMILY, 1, OPERATION, json_bytes(LEGACY_CONVENTION)),
+            )
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     @contextmanager

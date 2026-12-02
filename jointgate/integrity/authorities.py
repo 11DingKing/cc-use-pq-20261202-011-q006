@@ -87,7 +87,9 @@ def grants(db, events):
         submitted = exactly(parts, "grant-requested", row["peer"])
         expected = {key: row[key] for key in ("peer", "operation", "starts", "ends", "quota", "slot_revision")}
         stored_limits = json_value(row["limits"])
-        expected |= {"window": row["slot"], "limits": stored_limits, "purpose_hash": digest(row["purpose"])}
+        expected |= {"window": row["slot"], "limits": stored_limits, "purpose_hash": digest(row["purpose"]),
+                     "spec": ({"code": row["spec_code"], "revision": row["spec_revision"]}
+                              if row["spec_code"] is not None else None)}
         if not submitted or submitted["facts"] != expected or submitted["at"] != row["submitted"]:
             yield issue("grant", code, "request")
         if (row["role"] != "partner" or row["org"] == row["owner"] or

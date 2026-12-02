@@ -1,6 +1,6 @@
 """值班席查看哪些位置被占，哪些接力已经需要回收。"""
 
-from .control import approvals
+from .control import approvals, specs
 from .execution import broker, lifecycle
 from .values import ident, integer, json_value, object_value
 
@@ -77,6 +77,8 @@ def trace(db, raw):
     receipt = db.execute("SELECT nonce,issued,until,fingerprint FROM tickets WHERE nonce=?", (job["ticket"],)).fetchone()
     alerts = db.execute("SELECT ordinal,reason,opened,assigned,resolved FROM alerts WHERE job=? ORDER BY ordinal",
                         (job["number"],)).fetchall()
+    spec_view = specs.view(db, job["spec_code"], job["spec_revision"]) if "spec_code" in job.keys() and job["spec_code"] else None
     return {"job": broker.public(job), "input_hash": job["args_hash"], "ticket": dict(receipt),
+            "spec": spec_view,
             "attempts": [dict(row) for row in attempts], "alerts": [dict(row) for row in alerts],
             "events": [dict(row) | {"facts": json_value(row["facts"])} for row in operations]}

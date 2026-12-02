@@ -1,7 +1,10 @@
 """面向一次试用用途的申请、资源复核和独立安全批准。"""
 
 from ..values import choice, digest, flag, human, ident, integer, json_bytes, json_value, object_value, refuse
-from . import calendar, directory, limits
+from . import calendar, directory, limits, specs
+
+REREVIEW_ACTIONS = frozenset({"rereview-grant", "re-review-grant", "recheck-grant",
+                              "request-rereview", "hold-grant"})
 
 
 def request(db, code):
@@ -20,7 +23,9 @@ def request(db, code):
 
 def submit(db, peer, now, raw, journal):
     directory.role(peer, "partner")
-    object_value(raw, ("grant", "window", "operation", "starts", "ends", "quota", "purpose"), ("limits",))
+    object_value(raw, ("grant", "window", "operation", "starts", "ends", "quota", "purpose"),
+                 ("limits", "spec", "spec_code", "parameter_spec", "family",
+                  "spec_revision", "revision", "spec_version", "version"))
     code = ident(raw["grant"], "申请")
     slot = calendar.window(db, raw["window"])
     if slot["canceled"] is not None or not slot["bench_active"] or not slot["org_active"] or slot["ends"] <= now:
@@ -31,17 +36,25 @@ def submit(db, peer, now, raw, journal):
     ends = integer(raw["ends"], "申请截止", starts + 1, slot["ends"])
     operation = choice(raw["operation"], json_value(slot["operations"]), "操作")
     quota, purpose = integer(raw["quota"], "额度", 1, slot["quota"]), human(raw["purpose"], "申请用途")
-    chosen = limits.for_request(operation, json_value(slot["limits"]), raw.get("limits", {}))
+    window_limits = json_value(slot["limits"])
+    spec_row, spec_conv = specs.selection_for_request(db, operation, raw)
+    spec_code = spec_row["code"] if spec_row is not None else None
+    spec_revision = spec_row["revision"] if spec_row is not None else None
+    chosen = specs.resolve_grant_limits(spec_conv, operation, window_limits[operation],
+                                       raw.get("limits", {}))
+    spec_binding = specs.fact(spec_code, spec_revision)
     count = db.execute(
-        """INSERT OR IGNORE INTO requests(code,peer,slot,slot_revision,operation,starts,ends,quota,purpose,limits,submitted,state)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending')""",
-        (code, peer.code, slot["code"], slot["revision"], operation, starts, ends, quota, purpose, json_bytes(chosen), now),
+        """INSERT OR IGNORE INTO requests(code,peer,slot,slot_revision,operation,starts,ends,quota,purpose,limits,submitted,state,
+                                          spec_code,spec_revision)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending',?,?)""",
+        (code, peer.code, slot["code"], slot["revision"], operation, starts, ends, quota, purpose,
+         json_bytes(chosen), now, spec_code, spec_revision),
     ).rowcount
     if not count:
         refuse("exists", "申请标识已使用")
     facts = {"peer": peer.code, "window": slot["code"], "operation": operation, "starts": starts,
              "ends": ends, "quota": quota, "slot_revision": slot["revision"],
-             "limits": chosen, "purpose_hash": digest(purpose)}
+             "limits": chosen, "purpose_hash": digest(purpose), "spec": spec_binding}
     journal.record(db, now, peer.code, "grant-requested", code, facts)
     return {"grant": code, "state": "pending"} | {k:v for k,v in facts.items() if k != "purpose_hash"}
 
@@ -63,6 +76,8 @@ def review_role(peer, row):
 def base_issue(row, now):
     if row["state"] != "approved" or row["stopped"] is not None:
         return "grant_closed"
+    if row["spec_rereview"] is not None:
+        return "rereview_required"
     if not row["peer_active"] or not row["peer_org_active"]:
         return "peer_closed"
     if not row["bench_active"] or not row["bench_org_active"]:
@@ -113,6 +128,43 @@ def stop(db, peer, now, raw, journal):
     return {"grant": row["code"], "changed": True}
 
 
+def _rereview_record(row):
+    return {"at": row["spec_rereview"], "by": row["spec_rereview_by"], "reason": row["spec_rereview_reason"]}
+
+
+def _mark_rereview(db, now, row, actor, role, reason, journal):
+    if row["spec_rereview"] is not None:
+        return {"grant": row["code"], "changed": False, "block": "rereview_required",
+                "rereview": _rereview_record(row)}
+    db.execute("UPDATE requests SET spec_rereview=?,spec_rereview_by=?,spec_rereview_reason=? WHERE code=?",
+               (now, actor, reason, row["code"]))
+    journal.record(db, now, actor, "grant-rereview", row["code"],
+                    {"reason": reason, "by": actor, "role": role,
+                     "spec": specs.fact(row["spec_code"], row["spec_revision"])})
+    return {"grant": row["code"], "changed": True, "block": "rereview_required",
+            "rereview": {"at": now, "by": actor, "reason": reason}}
+
+
+def rereview(db, peer, now, raw, journal):
+    """值班复核方明确要求某授权按新版参数规范重新复核。
+
+    标记后该授权不再按旧口径进门：新占位、凭据校验和在途提交都会被拦截，
+    调度回收会把尚未终态的工作置为 stopped(rereview_required)。
+    """
+    object_value(raw, ("grant", "reason"))
+    row = request(db, raw["grant"])
+    kind = review_role(peer, row)
+    reason = human(raw["reason"], "复核说明")
+    return _mark_rereview(db, now, row, peer.code, kind, reason, journal)
+
+
+def rereview_local(db, now, raw, journal):
+    object_value(raw, ("grant", "reason"))
+    row = request(db, raw["grant"])
+    reason = human(raw["reason"], "复核说明")
+    return _mark_rereview(db, now, row, "operator", "operator", reason, journal)
+
+
 def view(db, peer, now, raw, journal):
     object_value(raw, ("grant",))
     row = request(db, raw["grant"])
@@ -120,6 +172,10 @@ def view(db, peer, now, raw, journal):
     keys = ("code", "peer", "slot", "operation", "starts", "ends", "quota", "purpose", "state", "decided", "stopped")
     votes = db.execute("SELECT kind,approved,note,at FROM reviews WHERE request=? ORDER BY kind", (row["code"],)).fetchall()
     charge, = db.execute("SELECT count(*) FROM jobs WHERE grant_code=?", (row["code"],)).fetchone()
+    spec_view = specs.view(db, row["spec_code"], row["spec_revision"]) if row["spec_code"] is not None else None
     return {key: row[key] for key in keys} | {
-        "block": base_issue(row, now), "limits": json_value(row["limits"]), "reviews": [dict(vote) for vote in votes], "recorded_calls": charge,
+        "block": base_issue(row, now), "limits": json_value(row["limits"]),
+        "reviews": [dict(vote) for vote in votes], "recorded_calls": charge,
+        "spec": spec_view,
+        "rereview": _rereview_record(row) if row["spec_rereview"] is not None else None,
     }

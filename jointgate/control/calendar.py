@@ -2,7 +2,7 @@
 
 from ..execution.models import supported
 from ..values import choice, ident, integer, json_bytes, json_value, object_value, refuse, unique
-from . import directory, limits
+from . import directory, specs
 
 DAY = 86400
 
@@ -39,7 +39,7 @@ def open_window(db, peer, now, raw, journal):
     ends = integer(raw["ends"], "结束时刻", starts + 1, starts + 3 * DAY)
     operations = unique(raw["operations"], lambda op: choice(op, supported(target["adapter"]), "联调操作"))
     quota = integer(raw["quota"], "单项申请额度", 1, 100)
-    declared = limits.create(raw.get("limits", {}), operations)
+    declared = specs.create_window_limits(db, raw.get("limits", {}), operations)
     conflicting = db.execute(
         "SELECT operations FROM slots WHERE bench=? AND canceled IS NULL AND starts<? AND ends>?",
         (target["code"], ends, starts),
